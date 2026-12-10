@@ -86,18 +86,19 @@ app.MapPost("/rooms/{id}/start", async (string id, JoinRoomRequest request, IGra
     return started ? Results.Ok() : Results.Conflict();
 });
 
-app.MapPost("/rooms/{id}/end-turn", async (string id, JoinRoomRequest request, IGrainFactory grains) =>
+app.MapPost("/rooms/{id}/end-turn", async (string id, EndTurnRequest request, IGrainFactory grains) =>
 {
     var room = grains.GetGrain<IRoomGrain>(id);
-    bool ended = await room.TryEndTurnAsync(request.PlayerId);
+    bool ended = await room.TryEndTurnAsync(request.PlayerId, request.BattleNumber, request.TurnCount);
 
     return ended ? Results.Ok() : Results.Conflict();
 });
 
 app.MapPost("/rooms/{id}/play-card", async (string id, PlayCardRequest request, IGrainFactory grains) =>
 {
+    if(request.RequestId == Guid.Empty) return Results.BadRequest(new { message = "requestId를 입력하세요." });
     var room =grains.GetGrain<IRoomGrain>(id);
-    bool played = await room.TryPlayCardAsync(request.PlayerId, request.CardId);
+    bool played = await room.TryPlayCardAsync(request.PlayerId, request.BattleNumber, request.TurnCount, request.CardId, request.RequestId);
 
     return played ? Results.Ok() : Results.Conflict();
 });
@@ -118,6 +119,8 @@ app.Run();
 record CheckSpaceRequest(int CurrentPlayers, int Capacity);
 record JoinRoomRequest(string PlayerId, bool IsReady);
 
-record PlayCardRequest(string PlayerId, int CardId);
+record PlayCardRequest(string PlayerId, int BattleNumber, int TurnCount, int CardId, Guid RequestId);
+
+record EndTurnRequest(string PlayerId, int BattleNumber, int TurnCount);
 
 record RewardRequest(string PlayerId, int BattleNumber, int Choice);

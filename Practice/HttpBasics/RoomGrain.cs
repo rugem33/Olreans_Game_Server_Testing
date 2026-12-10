@@ -8,8 +8,8 @@ public interface IRoomGrain : IGrainWithStringKey
     Task<bool> TryStartAsync(string playerId);
     
     // 턴 진행 / 카드 사용 / 손패
-    Task<bool> TryEndTurnAsync(string playerId);
-    Task<bool> TryPlayCardAsync(string playerId, int cardId);
+    Task<bool> TryEndTurnAsync(string playerId, int battleNumber, int turnCount);
+    Task<bool> TryPlayCardAsync(string playerId, int battleNumver, int turnCount, int cardId, Guid requestId);
 
     // 보상
     Task<bool> TryChooseRewardAsync(string playerId, int battleNumber, int choice);
@@ -45,11 +45,14 @@ public class RoomGrain : Grain, IRoomGrain
     // 플레이어 / 턴 상태 관리 
         private const int MaxPlayers = 2;
     private readonly Dictionary<string, bool> _readyByPlayers = new();
+    private readonly Dictionary<(string PlayerId, Guid RequestId), CardRequestResult> _cardRequests = new();
     private string? _hostId;
     private RoomPhase _phase = RoomPhase.Waiting;
     private string? _currentPlayerId;
     private int _turnCount;
-    
+    private record CardRequestResult(int BattleNumber, int TurnCount, int CardId, bool Played);
+
+
 
     // 전투 관리
     private readonly Dictionary<string, int> _healthByPlayer = new();
@@ -140,9 +143,9 @@ public class RoomGrain : Grain, IRoomGrain
 
 
     // 턴 진행 / 공격 
-    public async Task<bool> TryEndTurnAsync(string playerId)
+    public async Task<bool> TryEndTurnAsync(string playerId, int battleNumber, int turnCount)
     {
-        if(_phase != RoomPhase.InBattle || playerId != _currentPlayerId || _enemyHealth == 0) return false;
+        if(!IsCurrentTurn(playerId, battleNumber, turnCount) || _enemyHealth == 0) return false;
 
         foreach (int cardId in _hand)
         {
@@ -195,10 +198,28 @@ public class RoomGrain : Grain, IRoomGrain
         
         return true;
     }
-    
-    public async Task<bool> TryPlayCardAsync(string playerId, int cardId)
+
+    public async Task<bool> TryPlayCardAsync(string playerId, int battleNumber, int turnCount, int cardId, Guid requestId)
     {
-        if(_phase != RoomPhase.InBattle || playerId != _currentPlayerId || _enemyHealth == 0 || _energy < CardCost) return false;
+        var key = (PlayerId: playerId, RequestId: requestId);
+
+        if (_cardRequests.TryGetValue(key, out var previous))
+        {
+            return previous.BattleNumber == battleNumber
+                && previous.TurnCount == turnCount
+                && previous.CardId == cardId
+                && previous.Played;
+        }
+
+        bool played = await PlayCardCoreAsync(playerId, battleNumber, turnCount, cardId, requestId);
+        _cardRequests.Add(key, new CardRequestResult(battleNumber, turnCount, cardId, played));
+
+        return played;
+    }
+    
+    private async Task<bool> PlayCardCoreAsync(string playerId, int battleNumber, int turnCount, int cardId, Guid requestId)
+    {
+        if(!IsCurrentTurn(playerId, battleNumber, turnCount) || _enemyHealth == 0 || _energy < CardCost) return false;
 
         if(!_cardKinds.TryGetValue(cardId, out CardKind kind) || !_hand.Remove(cardId)) return false;
 
@@ -275,6 +296,14 @@ public class RoomGrain : Grain, IRoomGrain
         _phase = result;
         _currentPlayerId = null;
         _energy = 0;
+    }
+
+    private bool IsCurrentTurn(string playerId, int battleNumber, int turnCount)
+    {
+        return _phase == RoomPhase.InBattle
+            && playerId == _currentPlayerId
+            && battleNumber == _battleNumber
+            && turnCount == _turnCount;
     }
 
 
