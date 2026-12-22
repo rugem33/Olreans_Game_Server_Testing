@@ -8,11 +8,12 @@ public interface IRoomGrain : IGrainWithStringKey
     Task<bool> TryStartAsync(string playerId);
     
     // 턴 진행 / 카드 사용 / 손패
-    Task<bool> TryEndTurnAsync(string playerId, int battleNumber, int turnCount);
+    Task<bool> TryEndTurnAsync(string playerId, int battleNumber, int turnCount, Guid requestId);
+    
     Task<bool> TryPlayCardAsync(string playerId, int battleNumver, int turnCount, int cardId, Guid requestId);
 
     // 보상
-    Task<bool> TryChooseRewardAsync(string playerId, int battleNumber, int choice);
+    Task<bool> TryChooseRewardAsync(string playerId, int battleNumber, int choice, Guid requestId);
     
 
     
@@ -27,8 +28,7 @@ public interface IRoomGrain : IGrainWithStringKey
     Task<int> GetBlockAsync(string playerId);
     Task<int> GetHealthAsync(string playerId);
     Task<int> GetBattleNumberAsync();
-
-
+    Task<DeckCardDto[]> GetDeckAsync(string playerId);
 }
 
 public enum RoomPhase
@@ -46,11 +46,15 @@ public class RoomGrain : Grain, IRoomGrain
         private const int MaxPlayers = 2;
     private readonly Dictionary<string, bool> _readyByPlayers = new();
     private readonly Dictionary<(string PlayerId, Guid RequestId), CardRequestResult> _cardRequests = new();
+    private readonly Dictionary<(string PlayerId, Guid RequestId), EndTurnRequestResult> _endTurnRequest = new();
     private string? _hostId;
     private RoomPhase _phase = RoomPhase.Waiting;
     private string? _currentPlayerId;
     private int _turnCount;
     private record CardRequestResult(int BattleNumber, int TurnCount, int CardId, bool Played);
+
+    private record EndTurnRequestResult(int BattleNumber, int TurnCount, bool Ended);
+
 
 
 
@@ -98,7 +102,10 @@ public class RoomGrain : Grain, IRoomGrain
     };
 
     private readonly HashSet<string> _rewardConfirmed = new();
+    private readonly Dictionary<(string PlayerId, Guid RequestId), ChooseRewardRequestResult> _rewardRequest = new();
     private int _battleNumber = 1;
+
+    private record ChooseRewardRequestResult(int BattleNumber, int Choice, bool Rewarded);
     
 
     
@@ -143,7 +150,25 @@ public class RoomGrain : Grain, IRoomGrain
 
 
     // 턴 진행 / 공격 
-    public async Task<bool> TryEndTurnAsync(string playerId, int battleNumber, int turnCount)
+    public async Task<bool> TryEndTurnAsync(string playerId, int battleNumber, int turnCount, Guid requestId)
+    {
+
+        var key = (PlayerId: playerId, RequestId: requestId);
+
+        if (_endTurnRequest.TryGetValue(key, out var previous))
+        {
+            return previous.BattleNumber == battleNumber
+                && previous.TurnCount == turnCount
+                && previous.Ended;
+        }
+
+        bool ended = await EndTurnCoreAsync(playerId, battleNumber, turnCount, requestId);
+        _endTurnRequest.Add(key, new EndTurnRequestResult(battleNumber, turnCount, ended));
+        
+        return ended;
+    }
+
+    private async Task<bool> EndTurnCoreAsync(string playerId, int battleNumber, int turnCount, Guid requestId)
     {
         if(!IsCurrentTurn(playerId, battleNumber, turnCount) || _enemyHealth == 0) return false;
 
@@ -197,6 +222,7 @@ public class RoomGrain : Grain, IRoomGrain
         StartTurn();
         
         return true;
+    
     }
 
     public async Task<bool> TryPlayCardAsync(string playerId, int battleNumber, int turnCount, int cardId, Guid requestId)
@@ -339,7 +365,24 @@ public class RoomGrain : Grain, IRoomGrain
 
 
     // 보상 
-    public async Task<bool> TryChooseRewardAsync(string playerId, int battleNumber, int choice)
+    public async Task<bool> TryChooseRewardAsync(string playerId, int battleNumber, int choice, Guid requestId)
+    {
+        var key = (PlayerId: playerId, RequestId: requestId);
+
+        if (_rewardRequest.TryGetValue(key, out var previous))
+        {
+            return previous.BattleNumber == battleNumber
+                && previous.Choice == choice
+                && previous.Rewarded;
+        }
+
+        bool rewarded = await ChooseRewardCoreAsync(playerId, battleNumber, choice, requestId);
+        _rewardRequest.Add(key, new ChooseRewardRequestResult(battleNumber, choice, rewarded));
+
+        return rewarded;
+    }
+
+    private async Task<bool> ChooseRewardCoreAsync(string playerId, int battleNumber, int choice, Guid requestId)
     {
         if (_phase != RoomPhase.Reward || battleNumber != _battleNumber || 
         !_decks.TryGetValue(playerId, out DeckState? deck) || 
@@ -387,6 +430,21 @@ public class RoomGrain : Grain, IRoomGrain
         StartTurn();
     }
 
+    private DeckCardDto[] SearchDecks(string playerId)
+    {
+        if (!_decks.TryGetValue(playerId, out var deck))
+            return Array.Empty<DeckCardDto>();
+        var cards = new DeckCardDto[deck.OwnedCards.Count];
+        for (int i = 0; i < deck.OwnedCards.Count; i++)
+        {
+            int cardId = deck.OwnedCards[i];
+            string kind = _cardKinds[cardId].ToString();
+            cards[i] = new DeckCardDto(cardId, kind);
+        }
+
+        return cards;
+    }
+
 
     // 상태반환
     public async Task<int> GetCountAsync()
@@ -432,6 +490,11 @@ public class RoomGrain : Grain, IRoomGrain
     public async Task<int> GetBattleNumberAsync()
     {
         return _battleNumber;
+    }
+
+    public async Task<DeckCardDto[]> GetDeckAsync(string playerId)
+    {
+        return SearchDecks(playerId);
     }
 }
 

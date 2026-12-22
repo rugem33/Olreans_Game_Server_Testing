@@ -3,6 +3,18 @@ using Orleans;
 var builder = WebApplication.CreateBuilder(args);
 builder.UseOrleans(silo => silo.UseLocalhostClustering());
 var app = builder.Build();
+if (app.Environment.IsDevelopment())
+{
+    app.Use(async (context, next) =>
+    {
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        await next(context);
+
+        app.Logger.LogInformation("{Method} {Path} {StatusCode} {ElapsedMs:F1}ms",
+        context.Request.Method, context.Request.Path, context.Response.StatusCode, 
+        System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+    });
+}
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok"}));
 
@@ -47,7 +59,12 @@ app.MapGet("/rooms/{id}/block", async (string id, string playerId, IGrainFactory
     return Results.Ok(new { playerId, health, block });
 });
 
-
+app.MapGet("/rooms/{id}/deck", async(string id, string playerId, IGrainFactory grains) =>
+{
+    var room = grains.GetGrain<IRoomGrain>(id);
+    DeckCardDto[] deck = await room.GetDeckAsync(playerId);
+    return Results.Ok(new { deck });
+});
 
 
 
@@ -88,8 +105,9 @@ app.MapPost("/rooms/{id}/start", async (string id, JoinRoomRequest request, IGra
 
 app.MapPost("/rooms/{id}/end-turn", async (string id, EndTurnRequest request, IGrainFactory grains) =>
 {
+    if(request.RequestId == Guid.Empty) return Results.BadRequest(new { message = "requestId를 입력하세요." });
     var room = grains.GetGrain<IRoomGrain>(id);
-    bool ended = await room.TryEndTurnAsync(request.PlayerId, request.BattleNumber, request.TurnCount);
+    bool ended = await room.TryEndTurnAsync(request.PlayerId, request.BattleNumber, request.TurnCount, request.RequestId);
 
     return ended ? Results.Ok() : Results.Conflict();
 });
@@ -105,8 +123,9 @@ app.MapPost("/rooms/{id}/play-card", async (string id, PlayCardRequest request, 
 
 app.MapPost("/rooms/{id}/reward", async (string id, RewardRequest request, IGrainFactory grains) =>
 {
+    if(request.RequestId == Guid.Empty) return Results.BadRequest(new { message = "requestId를 입력하세요." });
     var room = grains.GetGrain<IRoomGrain>(id);
-    bool confirmed = await room.TryChooseRewardAsync(request.PlayerId, request.BattleNumber, request.Choice);
+    bool confirmed = await room.TryChooseRewardAsync(request.PlayerId, request.BattleNumber, request.Choice, request.RequestId);
 
     return confirmed ? Results.Ok() : Results.Conflict();
 });
@@ -121,6 +140,12 @@ record JoinRoomRequest(string PlayerId, bool IsReady);
 
 record PlayCardRequest(string PlayerId, int BattleNumber, int TurnCount, int CardId, Guid RequestId);
 
-record EndTurnRequest(string PlayerId, int BattleNumber, int TurnCount);
+record EndTurnRequest(string PlayerId, int BattleNumber, int TurnCount, Guid RequestId);
 
-record RewardRequest(string PlayerId, int BattleNumber, int Choice);
+record RewardRequest(string PlayerId, int BattleNumber, int Choice, Guid RequestId);
+
+
+[GenerateSerializer]
+public sealed record DeckCardDto(
+    [property: Id(0)] int CardId,
+    [property: Id(1)] string Kind);
